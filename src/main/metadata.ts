@@ -157,7 +157,7 @@ async function extractEpubMetadata(
 }
 
 /**
- * Simple PDF metadata extraction from header / info dictionary
+ * Simple PDF metadata extraction from header / trailer info dictionary
  */
 async function extractPdfMetadata(
   filePath: string,
@@ -165,13 +165,26 @@ async function extractPdfMetadata(
   base: Partial<BookMeta>
 ): Promise<Partial<BookMeta>> {
   const handle = await fsp.open(filePath, 'r');
-  const buffer = Buffer.alloc(65536);
-  await handle.read(buffer, 0, 65536, 0);
-  await handle.close();
+  let combinedText = '';
+  try {
+    const stat = await handle.stat();
+    const headLen = Math.min(stat.size, 65536);
+    const headBuf = Buffer.alloc(headLen);
+    await handle.read(headBuf, 0, headLen, 0);
+    combinedText = headBuf.toString('latin1');
 
-  const text = buffer.toString('latin1');
-  const titleMatch = text.match(/\/Title\s*\(([^)]+)\)/i);
-  const authorMatch = text.match(/\/Author\s*\(([^)]+)\)/i);
+    if (stat.size > 65536) {
+      const tailLen = Math.min(stat.size - headLen, 65536);
+      const tailBuf = Buffer.alloc(tailLen);
+      await handle.read(tailBuf, 0, tailLen, stat.size - tailLen);
+      combinedText += '\n' + tailBuf.toString('latin1');
+    }
+  } finally {
+    await handle.close();
+  }
+
+  const titleMatch = combinedText.match(/\/Title\s*\(([^)]+)\)/i);
+  const authorMatch = combinedText.match(/\/Author\s*\(([^)]+)\)/i);
 
   return {
     ...base,
@@ -181,7 +194,7 @@ async function extractPdfMetadata(
 }
 
 /**
- * MOBI / AZW3 metadata extraction from PalmDOC/MOBI header
+ * MOBI / AZW3 metadata extraction from PalmDOC/MOBI/EXTH headers
  */
 async function extractMobiMetadata(
   filePath: string,
@@ -189,32 +202,79 @@ async function extractMobiMetadata(
   base: Partial<BookMeta>
 ): Promise<Partial<BookMeta>> {
   const handle = await fsp.open(filePath, 'r');
-  const header = Buffer.alloc(4096);
-  await handle.read(header, 0, 4096, 0);
-  await handle.close();
-
   let title = base.title;
+  let author = base.author;
+  let publisher: string | undefined;
+  let description: string | undefined;
+  let isbn: string | undefined;
 
-  // The title in MOBI can often be found at offset specified in MOBI header
-  // PalmDB header is 78 bytes. First record starts at offset read from record offset table.
-  if (header.length > 86) {
-    const firstRecordOffset = header.readUInt32BE(78);
-    if (header.length >= firstRecordOffset + 100) {
-      const mobiMagic = header.toString('ascii', firstRecordOffset + 16, firstRecordOffset + 24);
-      if (mobiMagic === 'BOOKMOBI') {
-        const fullTitleOffset = header.readUInt32BE(firstRecordOffset + 84);
-        const fullTitleLength = header.readUInt32BE(firstRecordOffset + 88);
-        const absTitleOffset = firstRecordOffset + fullTitleOffset;
-        if (absTitleOffset + fullTitleLength <= header.length) {
-          title = header.toString('utf8', absTitleOffset, absTitleOffset + fullTitleLength);
+  try {
+    const stat = await handle.stat();
+    if (stat.size < 86) return base;
+
+    const pdbBuf = Buffer.alloc(Math.min(stat.size, 256));
+    await handle.read(pdbBuf, 0, pdbBuf.length, 0);
+
+    const pdbType = pdbBuf.toString('ascii', 60, 68);
+    if (pdbType !== 'BOOKMOBI' && pdbType !== 'TEXtREAd') {
+      return base;
+    }
+
+    const numRecords = pdbBuf.readUInt16BE(76);
+    if (numRecords < 1) return base;
+
+    const firstRecordOffset = pdbBuf.readUInt32BE(78);
+    if (firstRecordOffset >= stat.size) return base;
+
+    const readLen = Math.min(stat.size - firstRecordOffset, 16384);
+    const rec0 = Buffer.alloc(readLen);
+    await handle.read(rec0, 0, readLen, firstRecordOffset);
+
+    if (rec0.length >= 96 && rec0.toString('ascii', 16, 20) === 'MOBI') {
+      const mobiHeaderLen = rec0.readUInt32BE(20);
+      const encoding = rec0.readUInt32BE(28) === 65001 ? 'utf8' : 'latin1';
+      const fullTitleOffset = rec0.readUInt32BE(84);
+      const fullTitleLength = rec0.readUInt32BE(88);
+
+      if (fullTitleLength > 0 && fullTitleOffset + fullTitleLength <= rec0.length) {
+        const parsedTitle = rec0.toString(encoding, fullTitleOffset, fullTitleOffset + fullTitleLength).trim();
+        if (parsedTitle) title = parsedTitle;
+      }
+
+      // Optional EXTH metadata block (bit 6 of EXTH flags at offset 128)
+      if (rec0.length >= 132) {
+        const exthFlags = rec0.readUInt32BE(128);
+        const exthOffset = 16 + mobiHeaderLen;
+        if ((exthFlags & 0x40) !== 0 && exthOffset + 12 <= rec0.length) {
+          if (rec0.toString('ascii', exthOffset, exthOffset + 4) === 'EXTH') {
+            const recordCount = rec0.readUInt32BE(exthOffset + 8);
+            let pos = exthOffset + 12;
+            for (let i = 0; i < recordCount && pos + 8 <= rec0.length; i++) {
+              const recType = rec0.readUInt32BE(pos);
+              const recLen = rec0.readUInt32BE(pos + 4);
+              if (recLen < 8 || pos + recLen > rec0.length) break;
+              const val = rec0.toString(encoding, pos + 8, pos + recLen).trim();
+              if (recType === 100 && val) author = val;
+              else if (recType === 101 && val) publisher = val;
+              else if (recType === 103 && val) description = stripTags(val);
+              else if (recType === 104 && val) isbn = val;
+              pos += recLen;
+            }
+          }
         }
       }
     }
+  } finally {
+    await handle.close();
   }
 
   return {
     ...base,
     title: title || base.title,
+    author: author || 'Unknown',
+    publisher,
+    description,
+    isbn,
   };
 }
 

@@ -1,6 +1,7 @@
 import fs from 'fs';
 import fsp from 'fs/promises';
 import path from 'path';
+import zlib from 'zlib';
 import { FORMAT_SIGNATURES, EPUB_MIMETYPE } from '../shared/constants';
 import type { BookFormat } from '../shared/types';
 
@@ -43,11 +44,103 @@ function matchesSignature(
   return true;
 }
 
+interface ZipCdEntry {
+  name: string;
+  compressionMethod: number;
+  compressedSize: number;
+  uncompressedSize: number;
+  localHeaderOffset: number;
+}
+
 /**
- * Minimal zip central-directory reader that lists file names inside a zip.
- * We only read the local file headers sequentially (faster for small look-ups).
+ * Parse ZIP Central Directory for fast, reliable inspection even with DEFLATE or data descriptors.
+ */
+async function readZipCentralDirectory(filePath: string, maxEntries = 2000): Promise<ZipCdEntry[] | null> {
+  const handle = await fsp.open(filePath, 'r');
+  try {
+    const stat = await handle.stat();
+    const fileSize = stat.size;
+    if (fileSize < 22) return null;
+
+    const tailSize = Math.min(fileSize, 65557);
+    const tailBuf = Buffer.alloc(tailSize);
+    await handle.read(tailBuf, 0, tailSize, fileSize - tailSize);
+
+    // Search backwards for End of Central Directory signature (PK\x05\x06)
+    let eocdOffset = -1;
+    for (let i = tailSize - 22; i >= 0; i--) {
+      if (
+        tailBuf[i] === 0x50 &&
+        tailBuf[i + 1] === 0x4b &&
+        tailBuf[i + 2] === 0x05 &&
+        tailBuf[i + 3] === 0x06
+      ) {
+        const commentLen = tailBuf.readUInt16LE(i + 20);
+        if (i + 22 + commentLen === tailSize) {
+          eocdOffset = i;
+          break;
+        }
+      }
+    }
+    if (eocdOffset === -1) return null;
+
+    const cdSize = tailBuf.readUInt32LE(eocdOffset + 12);
+    const cdOffset = tailBuf.readUInt32LE(eocdOffset + 16);
+    if (cdOffset + cdSize > fileSize || cdSize > 32 * 1024 * 1024) {
+      return null;
+    }
+
+    const cdBuf = Buffer.alloc(cdSize);
+    await handle.read(cdBuf, 0, cdSize, cdOffset);
+
+    const entries: ZipCdEntry[] = [];
+    let pos = 0;
+    while (pos + 46 <= cdBuf.length && entries.length < maxEntries) {
+      if (
+        cdBuf[pos] !== 0x50 ||
+        cdBuf[pos + 1] !== 0x4b ||
+        cdBuf[pos + 2] !== 0x01 ||
+        cdBuf[pos + 3] !== 0x02
+      ) {
+        break;
+      }
+      const compressionMethod = cdBuf.readUInt16LE(pos + 10);
+      const compressedSize = cdBuf.readUInt32LE(pos + 20);
+      const uncompressedSize = cdBuf.readUInt32LE(pos + 24);
+      const nameLen = cdBuf.readUInt16LE(pos + 28);
+      const extraLen = cdBuf.readUInt16LE(pos + 30);
+      const commentLen = cdBuf.readUInt16LE(pos + 32);
+      const localHeaderOffset = cdBuf.readUInt32LE(pos + 42);
+
+      if (pos + 46 + nameLen > cdBuf.length) break;
+      const name = cdBuf.toString('utf8', pos + 46, pos + 46 + nameLen);
+      entries.push({
+        name,
+        compressionMethod,
+        compressedSize,
+        uncompressedSize,
+        localHeaderOffset,
+      });
+
+      pos += 46 + nameLen + extraLen + commentLen;
+    }
+    return entries;
+  } catch {
+    return null;
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * List file names inside a zip archive (prefers Central Directory with sequential fallback).
  */
 async function listZipEntries(filePath: string, maxEntries = 500): Promise<string[]> {
+  const cdEntries = await readZipCentralDirectory(filePath, maxEntries);
+  if (cdEntries) {
+    return cdEntries.map((e) => e.name);
+  }
+
   const handle = await fsp.open(filePath, 'r');
   const entries: string[] = [];
   try {
@@ -59,7 +152,6 @@ async function listZipEntries(filePath: string, maxEntries = 500): Promise<strin
 
     while (offset < fileSize && entries.length < maxEntries) {
       await handle.read(sigBuf, 0, 4, offset);
-      // Check for local file header signature PK\x03\x04
       if (sigBuf[0] !== 0x50 || sigBuf[1] !== 0x4b || sigBuf[2] !== 0x03 || sigBuf[3] !== 0x04) {
         break;
       }
@@ -71,20 +163,18 @@ async function listZipEntries(filePath: string, maxEntries = 500): Promise<strin
       await handle.read(nameBuf, 0, nameLen, offset + 30);
       entries.push(nameBuf.toString('utf8'));
 
-      // Check for data descriptor flag (bit 3 of general purpose bit flag)
       const flags = headerBuf.readUInt16LE(6);
       const hasDataDescriptor = (flags & 0x08) !== 0;
 
       offset += 30 + nameLen + extraLen + compressedSize;
 
       if (hasDataDescriptor) {
-        // Skip data descriptor (12 or 16 bytes)
         const ddSig = Buffer.alloc(4);
         await handle.read(ddSig, 0, 4, offset);
         if (ddSig[0] === 0x50 && ddSig[1] === 0x4b && ddSig[2] === 0x07 && ddSig[3] === 0x08) {
-          offset += 16; // signature + crc32 + compressed + uncompressed
+          offset += 16;
         } else {
-          offset += 12; // crc32 + compressed + uncompressed
+          offset += 12;
         }
       }
     }
@@ -95,9 +185,44 @@ async function listZipEntries(filePath: string, maxEntries = 500): Promise<strin
 }
 
 /**
- * Read a small file entry from a zip (e.g. the "mimetype" entry at offset 0).
+ * Read a file entry from a zip (supports STORED and DEFLATE).
  */
 async function readZipEntry(filePath: string, entryName: string): Promise<Buffer | null> {
+  const cdEntries = await readZipCentralDirectory(filePath, 2000);
+  if (cdEntries) {
+    const target = cdEntries.find((e) => e.name === entryName);
+    if (!target || target.compressedSize === 0) return null;
+
+    const handle = await fsp.open(filePath, 'r');
+    try {
+      const localHdr = Buffer.alloc(30);
+      await handle.read(localHdr, 0, 30, target.localHeaderOffset);
+      if (localHdr[0] !== 0x50 || localHdr[1] !== 0x4b || localHdr[2] !== 0x03 || localHdr[3] !== 0x04) {
+        return null;
+      }
+      const nameLen = localHdr.readUInt16LE(26);
+      const extraLen = localHdr.readUInt16LE(28);
+      const dataOffset = target.localHeaderOffset + 30 + nameLen + extraLen;
+
+      if (target.compressedSize > 16 * 1024 * 1024) return null; // safety cap
+      const rawBuf = Buffer.alloc(target.compressedSize);
+      await handle.read(rawBuf, 0, target.compressedSize, dataOffset);
+
+      if (target.compressionMethod === 0) {
+        return rawBuf;
+      }
+      if (target.compressionMethod === 8) {
+        return zlib.inflateRawSync(rawBuf);
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      await handle.close();
+    }
+  }
+
+  // Fallback sequential scan if EOCD missing
   const handle = await fsp.open(filePath, 'r');
   try {
     const stat = await handle.stat();
@@ -112,7 +237,6 @@ async function readZipEntry(filePath: string, entryName: string): Promise<Buffer
       }
       const compressionMethod = headerBuf.readUInt16LE(8);
       const compressedSize = headerBuf.readUInt32LE(18);
-      const uncompressedSize = headerBuf.readUInt32LE(22);
       const nameLen = headerBuf.readUInt16LE(26);
       const extraLen = headerBuf.readUInt16LE(28);
       const nameBuf = Buffer.alloc(nameLen);
@@ -121,10 +245,12 @@ async function readZipEntry(filePath: string, entryName: string): Promise<Buffer
 
       const dataOffset = offset + 30 + nameLen + extraLen;
 
-      if (name === entryName && compressionMethod === 0 && uncompressedSize > 0) {
-        const dataBuf = Buffer.alloc(uncompressedSize);
-        await handle.read(dataBuf, 0, uncompressedSize, dataOffset);
-        return dataBuf;
+      if (name === entryName && compressedSize > 0 && compressedSize <= 16 * 1024 * 1024) {
+        const rawBuf = Buffer.alloc(compressedSize);
+        await handle.read(rawBuf, 0, compressedSize, dataOffset);
+        if (compressionMethod === 0) return rawBuf;
+        if (compressionMethod === 8) return zlib.inflateRawSync(rawBuf);
+        return null;
       }
 
       const flags = headerBuf.readUInt16LE(6);

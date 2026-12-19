@@ -1,11 +1,28 @@
-import { app, BrowserWindow, Menu, MenuItemConstructorOptions } from 'electron';
+import { app, BrowserWindow, Menu, MenuItemConstructorOptions, protocol, nativeTheme } from 'electron';
 import path from 'path';
+import fs from 'fs';
+import fsp from 'fs/promises';
 import { initDatabase, getSettings, setSettings, closeDatabase, getBooks } from './database';
 import { registerIpcHandlers } from './ipc';
 import { seedSampleBooks } from './sample-books';
+import { getCoversDir } from './file-import';
+import { SUPPORTED_EXTENSIONS } from '../shared/constants';
 
 let mainWindow: BrowserWindow | null = null;
 let pendingFilePath: string | null = null;
+
+// Register custom scheme for safely serving cover images across dev (http) and prod (file)
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'pageturn-media',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+    },
+  },
+]);
 
 // Ensure single instance
 const gotTheLock = app.requestSingleInstanceLock();
@@ -25,9 +42,6 @@ if (!gotTheLock) {
     }
   });
 }
-
-import fs from 'fs';
-import { SUPPORTED_EXTENSIONS } from '../shared/constants';
 
 function findFileArg(args: string[]): string | null {
   for (let i = 1; i < args.length; i++) {
@@ -49,26 +63,35 @@ function findFileArg(args: string[]): string | null {
   return null;
 }
 
-function createWindow(): void {
+function getInitialBackgroundColor(theme: string, autoTheme: boolean): string {
+  if (theme === 'night') return '#000000';
+  if (theme === 'dark') return '#0b1120';
+  if (theme === 'sepia') return '#f7f1e3';
+  if (autoTheme && nativeTheme.shouldUseDarkColors) return '#0b1120';
+  return '#ffffff';
+}
+
+async function createWindow(): Promise<void> {
   initDatabase();
 
-  // If library is completely empty, populate with classic starter books
+  // Populate starter classics before rendering initial library view
   try {
     const existing = getBooks();
     if (existing.length === 0) {
-      seedSampleBooks().catch((err) => console.warn('Failed to seed sample books:', err));
+      await seedSampleBooks();
     }
   } catch (err) {
-    console.warn('Error checking sample books:', err);
+    console.warn('Error checking/seeding sample books:', err);
   }
 
   const settings = getSettings();
   const bounds = settings.windowBounds;
+  const bg = getInitialBackgroundColor(settings.reader.theme, settings.reader.autoTheme);
 
   // Preload script resolution
   const preloadPath = path.join(__dirname, '../preload/index.mjs');
   const fallbackPreload = path.join(__dirname, '../preload/preload.js');
-  const actualPreload = require('fs').existsSync(preloadPath) ? preloadPath : fallbackPreload;
+  const actualPreload = fs.existsSync(preloadPath) ? preloadPath : fallbackPreload;
 
   mainWindow = new BrowserWindow({
     x: bounds?.x,
@@ -79,7 +102,7 @@ function createWindow(): void {
     minHeight: 600,
     title: 'PageTurn',
     show: false,
-    backgroundColor: '#ffffff',
+    backgroundColor: bg,
     webPreferences: {
       preload: actualPreload,
       contextIsolation: true,
@@ -125,6 +148,16 @@ function createWindow(): void {
     mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL);
     // mainWindow.webContents.openDevTools();
   } else {
+    mainWindow.webContents.session.webRequest.onHeadersReceived((details, callback) => {
+      callback({
+        responseHeaders: {
+          ...details.responseHeaders,
+          'Content-Security-Policy': [
+            "default-src 'self'; script-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: file: pageturn-media:; font-src 'self' data:; connect-src 'self' https:; frame-src blob: data:; object-src 'none'; base-uri 'self';",
+          ],
+        },
+      });
+    });
     mainWindow.loadFile(path.join(__dirname, '../../dist/index.html'));
   }
 }
@@ -201,15 +234,55 @@ app.on('open-file', (event, filePath) => {
   }
 });
 
+function registerMediaProtocol(): void {
+  const mimeTypes: Record<string, string> = {
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.png': 'image/png',
+    '.gif': 'image/gif',
+    '.webp': 'image/webp',
+    '.bmp': 'image/bmp',
+    '.svg': 'image/svg+xml',
+  };
+
+  protocol.handle('pageturn-media', async (request) => {
+    try {
+      const url = new URL(request.url);
+      if (url.hostname !== 'cover') {
+        return new Response('Not found', { status: 404 });
+      }
+      const filename = path.basename(decodeURIComponent(url.pathname));
+      if (!filename || filename === '.' || filename === '..') {
+        return new Response('Bad request', { status: 400 });
+      }
+      const coversRoot = path.resolve(getCoversDir());
+      const resolved = path.resolve(coversRoot, filename);
+      if (!resolved.startsWith(coversRoot + path.sep)) {
+        return new Response('Forbidden', { status: 403 });
+      }
+      const data = await fsp.readFile(resolved);
+      const ext = path.extname(filename).toLowerCase();
+      return new Response(data, {
+        status: 200,
+        headers: { 'Content-Type': mimeTypes[ext] || 'application/octet-stream' },
+      });
+    } catch {
+      return new Response('Not found', { status: 404 });
+    }
+  });
+}
+
 // App lifecycle
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
+  registerMediaProtocol();
+
   // Check CLI arguments for files passed on start
   const initialFile = findFileArg(process.argv);
   if (initialFile) {
     pendingFilePath = initialFile;
   }
 
-  createWindow();
+  await createWindow();
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {

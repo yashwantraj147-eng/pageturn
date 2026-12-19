@@ -1,30 +1,33 @@
-import React from 'react';
-import { MoreVertical, BookOpen, Edit, Trash2, CheckCircle2 } from 'lucide-react';
-import type { BookMeta } from '../../../shared/types';
+import React, { useEffect, useState } from 'react';
+import type { BookMeta, Collection } from '../../../shared/types';
 import { Badge } from '../ui/badge';
-import { formatFileSize } from '../../lib/utils';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from '../ui/dropdown-menu';
-import { Button } from '../ui/button';
+import { formatFileSize, getCoverUrl } from '../../lib/utils';
+import { BookActionsMenu } from './BookActionsMenu';
 
 interface BookRowProps {
   book: BookMeta;
+  collections: Collection[];
   onOpen: (book: BookMeta) => void;
   onEdit: (book: BookMeta) => void;
   onDelete: (id: string) => void;
+  onToggleCollection: (bookId: string, collectionId: string) => void;
 }
 
 export const BookRow: React.FC<BookRowProps> = ({
   book,
+  collections,
   onOpen,
   onEdit,
   onDelete,
+  onToggleCollection,
 }) => {
+  const [imgError, setImgError] = useState(false);
+  const coverUrl = getCoverUrl(book.coverPath);
+
+  useEffect(() => {
+    setImgError(false);
+  }, [book.coverPath]);
+
   const percent = Math.round((book.progress || 0) * 100);
   const isFinished = percent >= 98;
   const dateStr = new Date(book.dateAdded).toLocaleDateString();
@@ -38,14 +41,12 @@ export const BookRow: React.FC<BookRowProps> = ({
         {/* Cover thumbnail with spine effect */}
         <div className="relative h-14 w-10 flex-shrink-0 overflow-hidden rounded-md bg-muted shadow-sm flex items-center justify-center">
           <div className="book-spine-crease" />
-          {book.coverPath ? (
+          {coverUrl && !imgError ? (
             <img
-              src={`file://${book.coverPath}`}
+              src={coverUrl}
               alt={book.title}
               className="h-full w-full object-cover group-hover:scale-105 transition-transform duration-300"
-              onError={(e) => {
-                (e.target as HTMLElement).style.display = 'none';
-              }}
+              onError={() => setImgError(true)}
             />
           ) : (
             <div className="flex h-full w-full items-center justify-center bg-primary/10 font-serif font-bold text-sm text-primary">
@@ -96,28 +97,15 @@ export const BookRow: React.FC<BookRowProps> = ({
 
         {/* Menu */}
         <div onClick={(e) => e.stopPropagation()}>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button variant="ghost" size="icon" className="h-8 w-8 rounded-lg hover:bg-muted">
-                <MoreVertical className="h-4 w-4" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuItem onClick={() => onOpen(book)}>
-                <BookOpen className="mr-2 h-4 w-4" /> Read
-              </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => onEdit(book)}>
-                <Edit className="mr-2 h-4 w-4" /> Edit Details
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem
-                className="text-destructive focus:text-destructive"
-                onClick={() => onDelete(book.id)}
-              >
-                <Trash2 className="mr-2 h-4 w-4" /> Remove Book
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
+          <BookActionsMenu
+            book={book}
+            collections={collections}
+            onOpen={onOpen}
+            onEdit={onEdit}
+            onDelete={onDelete}
+            onToggleCollection={onToggleCollection}
+            variant="row"
+          />
         </div>
       </div>
     </div>

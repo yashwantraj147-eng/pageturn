@@ -5,6 +5,15 @@ import JSZip from 'jszip';
 import { importFile } from './file-import';
 import { getBooks } from './database';
 
+function escapeXml(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
 /**
  * Generate a complete, valid EPUB 2/3 file using JSZip.
  */
@@ -21,6 +30,11 @@ async function createEpubFile(
   }
 ): Promise<void> {
   const zip = new JSZip();
+  const safeId = escapeXml(options.id);
+  const safeTitle = escapeXml(options.title);
+  const safeAuthor = escapeXml(options.author);
+  const safeDescription = escapeXml(options.description);
+  const safeLanguage = escapeXml(options.language || 'en');
 
   // 1. mimetype (MUST be first and uncompressed)
   zip.file('mimetype', 'application/epub+zip', { compression: 'STORE' });
@@ -41,11 +55,12 @@ async function createEpubFile(
 
   // 4. Chapters
   for (const ch of options.chapters) {
+    const safeChTitle = escapeXml(ch.title);
     const xhtml = `<?xml version="1.0" encoding="utf-8"?>
 <!DOCTYPE html>
 <html xmlns="http://www.w3.org/1999/xhtml">
 <head>
-  <title>${options.title} - ${ch.title}</title>
+  <title>${safeTitle} - ${safeChTitle}</title>
   <style>
     body { font-family: serif; line-height: 1.6; margin: 5%; }
     h1 { text-align: center; margin-bottom: 2em; font-family: sans-serif; }
@@ -55,7 +70,7 @@ async function createEpubFile(
   </style>
 </head>
 <body>
-  <h1>${ch.title}</h1>
+  <h1>${safeChTitle}</h1>
   ${ch.content}
 </body>
 </html>`;
@@ -67,8 +82,8 @@ async function createEpubFile(
     .map(
       (ch, idx) => `
     <navPoint id="navPoint-${idx + 1}" playOrder="${idx + 1}">
-      <navLabel><text>${ch.title}</text></navLabel>
-      <content src="${ch.filename}"/>
+      <navLabel><text>${escapeXml(ch.title)}</text></navLabel>
+      <content src="${escapeXml(ch.filename)}"/>
     </navPoint>`
     )
     .join('');
@@ -78,13 +93,13 @@ async function createEpubFile(
     `<?xml version="1.0" encoding="UTF-8"?>
 <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
   <head>
-    <meta name="dtb:uid" content="${options.id}"/>
+    <meta name="dtb:uid" content="${safeId}"/>
     <meta name="dtb:depth" content="1"/>
     <meta name="dtb:totalPageCount" content="0"/>
     <meta name="dtb:maxPageNumber" content="0"/>
   </head>
-  <docTitle><text>${options.title}</text></docTitle>
-  <docAuthor><text>${options.author}</text></docAuthor>
+  <docTitle><text>${safeTitle}</text></docTitle>
+  <docAuthor><text>${safeAuthor}</text></docAuthor>
   <navMap>
     ${navPoints}
   </navMap>
@@ -97,7 +112,7 @@ async function createEpubFile(
     `<item id="cover" href="cover.svg" media-type="image/svg+xml" properties="cover-image"/>`,
     ...options.chapters.map(
       (ch, idx) =>
-        `<item id="chapter-${idx + 1}" href="${ch.filename}" media-type="application/xhtml+xml"/>`
+        `<item id="chapter-${idx + 1}" href="${escapeXml(ch.filename)}" media-type="application/xhtml+xml"/>`
     ),
   ].join('\n    ');
 
@@ -110,11 +125,11 @@ async function createEpubFile(
     `<?xml version="1.0" encoding="UTF-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" unique-identifier="BookID" version="3.0">
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf">
-    <dc:identifier id="BookID">${options.id}</dc:identifier>
-    <dc:title>${options.title}</dc:title>
-    <dc:creator>${options.author}</dc:creator>
-    <dc:language>${options.language || 'en'}</dc:language>
-    <dc:description>${options.description}</dc:description>
+    <dc:identifier id="BookID">${safeId}</dc:identifier>
+    <dc:title>${safeTitle}</dc:title>
+    <dc:creator>${safeAuthor}</dc:creator>
+    <dc:language>${safeLanguage}</dc:language>
+    <dc:description>${safeDescription}</dc:description>
     <meta name="cover" content="cover"/>
   </metadata>
   <manifest>
@@ -134,6 +149,11 @@ async function createEpubFile(
  * Generate SVG covers with rich typographic and gradient styling.
  */
 function generateCoverSvg(title: string, author: string, gradient: [string, string], iconSvg: string): string {
+  const parts = title.split(' - ');
+  const mainTitle = escapeXml(parts[0]);
+  const subTitle = parts[1] ? escapeXml(parts[1]) : '';
+  const safeAuthor = escapeXml(author.toUpperCase());
+
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 900" width="600" height="900">
   <defs>
     <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
@@ -161,12 +181,12 @@ function generateCoverSvg(title: string, author: string, gradient: [string, stri
 
   <!-- Title -->
   <text x="300" y="460" font-family="Georgia, serif" font-size="36" font-weight="bold" fill="#ffffff" text-anchor="middle" letter-spacing="1">
-    ${title.split(' - ')[0]}
+    ${mainTitle}
   </text>
   ${
-    title.split(' - ')[1]
+    subTitle
       ? `<text x="300" y="505" font-family="Georgia, serif" font-size="22" font-style="italic" fill="rgba(255,255,255,0.85)" text-anchor="middle">
-    ${title.split(' - ')[1]}
+    ${subTitle}
   </text>`
       : ''
   }
@@ -176,12 +196,12 @@ function generateCoverSvg(title: string, author: string, gradient: [string, stri
 
   <!-- Author -->
   <text x="300" y="590" font-family="'Segoe UI', sans-serif" font-size="20" font-weight="600" fill="rgba(255,255,255,0.9)" text-anchor="middle" letter-spacing="3">
-    ${author.toUpperCase()}
+    ${safeAuthor}
   </text>
 
   <!-- Bottom Classic Edition Tag -->
   <text x="300" y="810" font-family="'Segoe UI', sans-serif" font-size="12" fill="rgba(255,255,255,0.5)" text-anchor="middle" letter-spacing="4">
-    PAGETURN COLLECTOR'S EDITION
+    PAGETURN COLLECTOR&apos;S EDITION
   </text>
 
   <!-- Book Spine 3D Lighting Effect -->

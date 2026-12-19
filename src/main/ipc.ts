@@ -22,8 +22,8 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
       properties: ['openFile', 'multiSelections'],
       filters: DIALOG_FILTERS,
     });
-    if (res.canceled || res.filePaths.length === 0) return null;
-    return res.filePaths[0];
+    if (res.canceled || res.filePaths.length === 0) return [];
+    return res.filePaths;
   });
 
   ipcMain.handle('file:open-path', async (_, filePath: string) => {
@@ -79,7 +79,19 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
   });
 
   ipcMain.handle('db:delete-book', async (_, id: string) => {
+    const existing = db.getBook(id);
     db.deleteBook(id);
+    if (existing?.coverPath) {
+      const coversRoot = path.resolve(getCoversDir());
+      const resolvedCover = path.resolve(existing.coverPath);
+      if (resolvedCover.startsWith(coversRoot + path.sep)) {
+        try {
+          await fsp.unlink(resolvedCover);
+        } catch {
+          // ignore missing file
+        }
+      }
+    }
   });
 
   ipcMain.handle('db:import-file', async (_, filePath: string) => {
@@ -161,12 +173,17 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
     }
 
     const zip = new JSZip();
-    const dbPath = path.join(app.getPath('userData'), DB_FILENAME);
+    const dbPath = db.getActiveDatabasePath() || path.join(app.getPath('userData'), DB_FILENAME);
+
+    // Close DB briefly so WAL frames are checkpointed into the main DB file before archival
+    db.closeDatabase();
     try {
       const dbBuf = await fsp.readFile(dbPath);
       zip.file(DB_FILENAME, dbBuf);
     } catch (e) {
       console.warn('Could not read db file for backup:', e);
+    } finally {
+      db.initDatabase();
     }
 
     const coversDir = getCoversDir();
@@ -200,24 +217,37 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
 
     const zipBuf = await fsp.readFile(src);
     const zip = await JSZip.loadAsync(zipBuf);
-
-    // Restore DB
     const dbFile = zip.file(DB_FILENAME);
-    if (dbFile) {
-      const dbPath = path.join(app.getPath('userData'), DB_FILENAME);
-      const data = await dbFile.async('nodebuffer');
-      await fsp.writeFile(dbPath, data);
+    if (!dbFile) {
+      throw new Error(`Invalid backup archive: missing "${DB_FILENAME}"`);
     }
 
-    // Restore covers
-    const coversDir = getCoversDir();
-    await fsp.mkdir(coversDir, { recursive: true });
-    for (const [filename, file] of Object.entries(zip.files)) {
-      if (!file.dir && filename.startsWith('covers/')) {
-        const name = path.basename(filename);
-        const data = await file.async('nodebuffer');
-        await fsp.writeFile(path.join(coversDir, name), data);
+    const dbPath = db.getActiveDatabasePath() || path.join(app.getPath('userData'), DB_FILENAME);
+    const dbBytes = await dbFile.async('nodebuffer');
+
+    db.closeDatabase();
+    try {
+      for (const suffix of ['-wal', '-shm']) {
+        try {
+          await fsp.unlink(dbPath + suffix);
+        } catch {
+          // ignore if absent
+        }
       }
+      await fsp.writeFile(dbPath, dbBytes);
+
+      const coversDir = getCoversDir();
+      await fsp.mkdir(coversDir, { recursive: true });
+      for (const [filename, file] of Object.entries(zip.files)) {
+        if (!file.dir && filename.startsWith('covers/')) {
+          const name = path.basename(filename);
+          if (!name || name === '.' || name === '..') continue;
+          const data = await file.async('nodebuffer');
+          await fsp.writeFile(path.join(coversDir, name), data);
+        }
+      }
+    } finally {
+      db.initDatabase();
     }
   });
 

@@ -19,7 +19,7 @@ export const ImportDialog: React.FC<ImportDialogProps> = ({
   open,
   onOpenChange,
 }) => {
-  const { importFile, scanFolder } = useLibraryStore();
+  const { importFiles, scanFolder } = useLibraryStore();
   const [isLoading, setIsLoading] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [isError, setIsError] = useState(false);
@@ -29,9 +29,12 @@ export const ImportDialog: React.FC<ImportDialogProps> = ({
     setStatusMessage(null);
     setIsError(false);
     try {
-      const book = await importFile();
-      if (book) {
-        setStatusMessage(`Successfully imported "${book.title}"`);
+      const books = await importFiles();
+      if (books.length === 1) {
+        setStatusMessage(`Successfully imported "${books[0].title}"`);
+        setTimeout(() => onOpenChange(false), 1200);
+      } else if (books.length > 1) {
+        setStatusMessage(`Successfully imported ${books.length} books!`);
         setTimeout(() => onOpenChange(false), 1200);
       }
     } catch (err: any) {

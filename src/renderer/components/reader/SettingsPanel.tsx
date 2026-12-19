@@ -55,13 +55,13 @@ export const SettingsPanel: React.FC = () => {
           <label className="font-semibold text-muted-foreground uppercase tracking-wider block mb-2">
             Theme
           </label>
-          <div className="grid grid-cols-4 gap-1.5">
+          <div className="grid grid-cols-5 gap-1.5">
             {themes.map((t) => (
               <button
                 key={t.id}
-                onClick={() => updateSettings({ theme: t.id })}
+                onClick={() => updateSettings({ theme: t.id, autoTheme: false })}
                 style={{ backgroundColor: t.bg, color: t.fg }}
-                className={`flex flex-col items-center justify-center p-3 rounded-lg border text-xs font-medium transition-all ${
+                className={`flex flex-col items-center justify-center p-2.5 rounded-lg border text-[11px] font-medium transition-all ${
                   settings.theme === t.id
                     ? 'ring-2 ring-primary border-primary shadow'
                     : 'border-border opacity-85 hover:opacity-100'
@@ -70,7 +70,51 @@ export const SettingsPanel: React.FC = () => {
                 <span>{t.label}</span>
               </button>
             ))}
+            <button
+              onClick={() =>
+                updateSettings({
+                  theme: 'custom',
+                  autoTheme: false,
+                  customBg: settings.customBg || '#18181b',
+                  customFg: settings.customFg || '#e4e4e7',
+                })
+              }
+              style={{
+                backgroundColor: settings.customBg || '#18181b',
+                color: settings.customFg || '#e4e4e7',
+              }}
+              className={`flex flex-col items-center justify-center p-2.5 rounded-lg border text-[11px] font-medium transition-all ${
+                settings.theme === 'custom'
+                  ? 'ring-2 ring-primary border-primary shadow'
+                  : 'border-border opacity-85 hover:opacity-100'
+              }`}
+            >
+              <span>Custom</span>
+            </button>
           </div>
+
+          {settings.theme === 'custom' && (
+            <div className="grid grid-cols-2 gap-2 mt-2.5 pt-2 border-t border-border/50">
+              <label className="flex items-center justify-between bg-background rounded-md border border-border px-2 py-1.5">
+                <span className="text-muted-foreground">Bg</span>
+                <input
+                  type="color"
+                  value={settings.customBg || '#18181b'}
+                  onChange={(e) => updateSettings({ customBg: e.target.value })}
+                  className="h-5 w-7 cursor-pointer bg-transparent border-0"
+                />
+              </label>
+              <label className="flex items-center justify-between bg-background rounded-md border border-border px-2 py-1.5">
+                <span className="text-muted-foreground">Text</span>
+                <input
+                  type="color"
+                  value={settings.customFg || '#e4e4e7'}
+                  onChange={(e) => updateSettings({ customFg: e.target.value })}
+                  className="h-5 w-7 cursor-pointer bg-transparent border-0"
+                />
+              </label>
+            </div>
+          )}
 
           <div className="flex items-center justify-between mt-3 pt-2 border-t border-border/50">
             <span className="text-muted-foreground">Auto-match system theme</span>

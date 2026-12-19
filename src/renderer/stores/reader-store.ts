@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import type { BookMeta, ReaderSettings, TocItem } from '../../shared/types';
 import { DEFAULT_READER_SETTINGS } from '../../shared/constants';
+import { useLibraryStore } from './library-store';
 
 interface ReaderState {
   currentBook: BookMeta | null;
@@ -22,6 +23,7 @@ interface ReaderState {
 
   openBook: (book: BookMeta) => Promise<void>;
   closeBook: () => Promise<void>;
+  flushActiveSession: () => Promise<void>;
   setProgress: (progress: number, lastPosition?: string) => void;
   setCurrentPage: (page: number, total?: number) => void;
   setToc: (items: TocItem[]) => void;
@@ -86,33 +88,40 @@ export const useReaderStore = create<ReaderState>((set, get) => ({
     });
   },
 
-  closeBook: async () => {
+  flushActiveSession: async () => {
     const { currentBook, progress, sessionStartTime, currentPage } = get();
-    if (currentBook) {
-      // Record reading session
-      if (sessionStartTime) {
-        const endTime = Date.now();
-        await window.api.invoke('db:add-reading-session', {
-          bookId: currentBook.id,
-          startTime: sessionStartTime,
-          endTime,
-          pagesRead: Math.max(1, currentPage),
-          startProgress: currentBook.progress || 0,
-          endProgress: progress,
-        });
-      }
-
-      // Save final progress
-      await window.api.invoke('db:update-book', currentBook.id, {
-        progress,
-        lastRead: Date.now(),
+    if (!currentBook) return;
+    const now = Date.now();
+    if (sessionStartTime && now > sessionStartTime + 1000) {
+      await window.api.invoke('db:add-reading-session', {
+        bookId: currentBook.id,
+        startTime: sessionStartTime,
+        endTime: now,
+        pagesRead: Math.max(1, currentPage),
+        startProgress: currentBook.progress || 0,
+        endProgress: progress,
       });
+      set({ sessionStartTime: now });
+    }
+    await window.api.invoke('db:update-book', currentBook.id, {
+      progress,
+      lastRead: now,
+    });
+  },
+
+  closeBook: async () => {
+    await get().flushActiveSession();
+    const { currentBook, progress } = get();
+    if (currentBook) {
+      await useLibraryStore.getState().loadBooks();
+      await useLibraryStore.getState().loadStats();
     }
 
     set({
       currentBook: null,
       isReading: false,
       sessionStartTime: null,
+      ...(currentBook ? {} : { progress }),
     });
   },
 

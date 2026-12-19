@@ -1,6 +1,6 @@
 appId: com.pageturn.app
 productName: PageTurn
-copyright: Copyright © 2024 PageTurn
+copyright: Copyright © 2026 Yashwant Raj
 
 directories:
   output: release
@@ -9,22 +9,19 @@ directories:
 files:
   - dist/**/*
   - dist-electron/**/*
-  - "!node_modules/**/*"
-
-extraResources:
-  - from: node_modules/better-sqlite3/build
-    to: better-sqlite3/build
-    filter:
-      - "**/*"
+  - package.json
 
 asar: true
+asarUnpack:
+  - "node_modules/better-sqlite3/**/*"
+  - "**/*.node"
 
 win:
   target:
     - target: nsis
       arch:
         - x64
-  icon: resources/icon.png
+  icon: resources/icon.ico
   artifactName: "${productName}-${version}-Setup.${ext}"
 
 nsis:
@@ -99,4 +96,3 @@ linux:
     - ext: mobi
       name: MOBI Document
       role: Viewer
-

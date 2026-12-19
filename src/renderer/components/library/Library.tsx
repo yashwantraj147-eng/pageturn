@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   BookOpen,
   Plus,
@@ -15,18 +15,24 @@ import {
   Sun,
   Moon,
   Flame,
-  Clock,
   Play,
   RotateCw,
+  Pencil,
+  Trash2,
+  Check,
+  X,
 } from 'lucide-react';
-import { useLibraryStore } from '../../stores/library-store';
+import { matchesFormatFilter, useLibraryStore } from '../../stores/library-store';
 import { useReaderStore } from '../../stores/reader-store';
+import { useKeyboard } from '../../hooks/use-keyboard';
 import { BookCard } from './BookCard';
 import { BookRow } from './BookRow';
 import { ImportDialog } from './ImportDialog';
 import { EditBookDialog } from './EditBookDialog';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
+import { toast } from '../ui/toast';
+import { formatTime, getCoverUrl } from '../../lib/utils';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -40,15 +46,17 @@ export const Library: React.FC = () => {
   const {
     books,
     collections,
+    stats,
     searchQuery,
     sortBy,
-    sortOrder,
     filterFormat,
     filterTag,
     filterCollectionId,
     viewMode,
     loadBooks,
     loadCollections,
+    loadStats,
+    loadPreferences,
     deleteBook,
     setSearch,
     setSort,
@@ -58,32 +66,47 @@ export const Library: React.FC = () => {
     setViewMode,
     getFilteredBooks,
     addCollection,
+    updateCollection,
+    deleteCollection,
+    toggleBookCollection,
   } = useLibraryStore();
 
-  const { openBook, settings, updateSettings } = useReaderStore();
+  const { openBook, settings, updateSettings, loadSettings } = useReaderStore();
 
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const [importDialogOpen, setImportDialogOpen] = useState(false);
   const [editingBook, setEditingBook] = useState<BookMeta | null>(null);
   const [newCollectionName, setNewCollectionName] = useState('');
   const [showNewCollection, setShowNewCollection] = useState(false);
+  const [editingColId, setEditingColId] = useState<string | null>(null);
+  const [editingColName, setEditingColName] = useState('');
   const [seedingSamples, setSeedingSamples] = useState(false);
+  const [heroImgError, setHeroImgError] = useState(false);
 
   useEffect(() => {
-    loadBooks();
-    loadCollections();
+    void loadPreferences();
+    void loadBooks();
+    void loadCollections();
+    void loadStats();
   }, []);
 
+  useKeyboard({
+    'ctrl+f': () => searchInputRef.current?.focus(),
+    'ctrl+o': () => setImportDialogOpen(true),
+  });
+
   const filteredBooks = getFilteredBooks();
+  const allTags = Array.from(new Set(books.flatMap((b) => b.tags || []))).filter(Boolean);
 
-  // Aggregate unique tags
-  const allTags = Array.from(
-    new Set(books.flatMap((b) => b.tags || []))
-  ).filter(Boolean);
+  const recentlyReadBook =
+    books
+      .filter((b) => b.lastRead && b.lastRead > 0)
+      .sort((a, b) => (b.lastRead || 0) - (a.lastRead || 0))[0] ||
+    (books.length > 0 ? books[0] : null);
 
-  // Find most recently read book for the Hero Continue Reading banner
-  const recentlyReadBook = books
-    .filter((b) => b.lastRead && b.lastRead > 0)
-    .sort((a, b) => (b.lastRead || 0) - (a.lastRead || 0))[0] || (books.length > 0 ? books[0] : null);
+  useEffect(() => {
+    setHeroImgError(false);
+  }, [recentlyReadBook?.coverPath]);
 
   const handleCreateCollection = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -93,22 +116,69 @@ export const Library: React.FC = () => {
     setShowNewCollection(false);
   };
 
+  const handleSaveRenameCollection = async (id: string) => {
+    const trimmed = editingColName.trim();
+    if (trimmed) {
+      await updateCollection(id, { name: trimmed });
+    }
+    setEditingColId(null);
+    setEditingColName('');
+  };
+
   const handleBackupExport = async () => {
-    await window.api.invoke('backup:export');
+    try {
+      await window.api.invoke('backup:export');
+      toast({
+        title: 'Backup Exported',
+        description: 'Library database and cover archive saved.',
+      });
+    } catch (err: any) {
+      toast({
+        title: 'Backup Failed',
+        description: err?.message || 'Could not export backup.',
+        variant: 'destructive',
+      });
+    }
   };
 
   const handleBackupImport = async () => {
-    await window.api.invoke('backup:import');
-    await loadBooks();
-    await loadCollections();
+    try {
+      await window.api.invoke('backup:import');
+      await loadBooks();
+      await loadCollections();
+      await loadStats();
+      await loadSettings();
+      await loadPreferences();
+      toast({
+        title: 'Backup Restored',
+        description: 'Your library and preferences have been restored.',
+      });
+    } catch (err: any) {
+      toast({
+        title: 'Restore Failed',
+        description: err?.message || 'Could not restore backup.',
+        variant: 'destructive',
+      });
+    }
   };
 
   const handleLoadSampleBooks = async () => {
     setSeedingSamples(true);
     try {
-      await window.api.invoke('sample:load-defaults');
+      const added = await window.api.invoke('sample:load-defaults');
       await loadBooks();
       await loadCollections();
+      await loadStats();
+      toast({
+        title: 'Classics Ready',
+        description: `Loaded ${added} sample classic e-books into your library.`,
+      });
+    } catch (err: any) {
+      toast({
+        title: 'Sample Import Failed',
+        description: err?.message || 'Could not seed starter books.',
+        variant: 'destructive',
+      });
     } finally {
       setSeedingSamples(false);
     }
@@ -117,6 +187,14 @@ export const Library: React.FC = () => {
   const handleThemeChange = async (theme: ThemeName) => {
     await updateSettings({ theme, autoTheme: false });
   };
+
+  const formatTodayDuration = (ms: number): string => {
+    if (!ms || ms <= 0) return '0m';
+    if (ms < 60000) return `${Math.max(1, Math.round(ms / 1000))}s`;
+    return formatTime(ms);
+  };
+
+  const heroCoverUrl = getCoverUrl(recentlyReadBook?.coverPath);
 
   return (
     <div className="flex h-screen w-full bg-background overflow-hidden selection:bg-primary/20 selection:text-primary">
@@ -162,7 +240,11 @@ export const Library: React.FC = () => {
                 </div>
                 <Badge
                   variant={filterFormat === 'all' ? 'outline' : 'secondary'}
-                  className="text-[10px] px-2 h-5 rounded-md"
+                  className={`text-[10px] px-2 h-5 rounded-md ${
+                    filterFormat === 'all' && filterTag === 'all' && filterCollectionId === 'all'
+                      ? 'border-primary-foreground/30 text-primary-foreground'
+                      : ''
+                  }`}
                 >
                   {books.length}
                 </Badge>
@@ -185,13 +267,7 @@ export const Library: React.FC = () => {
                   { id: 'markdown', label: 'Markdown & Text' },
                 ].map(({ id, label }) => {
                   const count = books.filter((b) =>
-                    id === 'mobi'
-                      ? b.format === 'mobi' || b.format === 'azw3' || b.format === 'kf8'
-                      : id === 'cbz'
-                      ? b.format === 'cbz' || b.format === 'cbr'
-                      : id === 'markdown'
-                      ? b.format === 'markdown' || b.format === 'txt' || b.format === 'html'
-                      : b.format === id
+                    matchesFormatFilter(b.format, id as BookFormat)
                   ).length;
 
                   if (count === 0) return null;
@@ -247,27 +323,89 @@ export const Library: React.FC = () => {
               )}
 
               <div className="space-y-0.5">
-                {collections.map((col) => {
-                  const isSelected = filterCollectionId === col.id;
-                  const count = books.filter((b) => b.collectionIds?.includes(col.id)).length;
-                  return (
-                    <button
-                      key={col.id}
-                      onClick={() => setFilterCollectionId(isSelected ? 'all' : col.id)}
-                      className={`flex w-full items-center justify-between px-3 py-1.5 rounded-lg text-xs transition-colors ${
-                        isSelected
-                          ? 'bg-secondary font-semibold text-foreground'
-                          : 'text-muted-foreground hover:bg-muted/50 hover:text-foreground'
-                      }`}
-                    >
-                      <div className="flex items-center space-x-2 truncate">
-                        <Folder className="h-3.5 w-3.5 flex-shrink-0 text-primary/80" />
-                        <span className="truncate">{col.name}</span>
+                {collections.length === 0 ? (
+                  <p className="px-3 py-1 text-[11px] text-muted-foreground/70">
+                    Create a shelf to organize books
+                  </p>
+                ) : (
+                  collections.map((col) => {
+                    const isSelected = filterCollectionId === col.id;
+                    const count = books.filter((b) => b.collectionIds?.includes(col.id)).length;
+                    const isEditing = editingColId === col.id;
+
+                    if (isEditing) {
+                      return (
+                        <div key={col.id} className="flex items-center space-x-1 px-2 py-1">
+                          <Input
+                            value={editingColName}
+                            onChange={(e) => setEditingColName(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') void handleSaveRenameCollection(col.id);
+                              if (e.key === 'Escape') setEditingColId(null);
+                            }}
+                            className="h-6 text-xs px-2"
+                            autoFocus
+                          />
+                          <button
+                            onClick={() => void handleSaveRenameCollection(col.id)}
+                            className="p-1 text-emerald-500 hover:bg-muted rounded"
+                            title="Save name"
+                          >
+                            <Check className="h-3 w-3" />
+                          </button>
+                          <button
+                            onClick={() => setEditingColId(null)}
+                            className="p-1 text-muted-foreground hover:bg-muted rounded"
+                            title="Cancel"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </div>
+                      );
+                    }
+
+                    return (
+                      <div
+                        key={col.id}
+                        className={`group flex w-full items-center justify-between px-3 py-1.5 rounded-lg text-xs transition-colors ${
+                          isSelected
+                            ? 'bg-secondary font-semibold text-foreground'
+                            : 'text-muted-foreground hover:bg-muted/50 hover:text-foreground'
+                        }`}
+                      >
+                        <button
+                          onClick={() => setFilterCollectionId(isSelected ? 'all' : col.id)}
+                          className="flex items-center space-x-2 truncate flex-1 text-left"
+                        >
+                          <Folder className="h-3.5 w-3.5 flex-shrink-0 text-primary/80" />
+                          <span className="truncate">{col.name}</span>
+                        </button>
+                        <div className="flex items-center space-x-1 ml-1">
+                          <button
+                            onClick={() => {
+                              setEditingColId(col.id);
+                              setEditingColName(col.name);
+                            }}
+                            className="opacity-0 group-hover:opacity-100 p-0.5 hover:text-foreground transition-opacity"
+                            title="Rename shelf"
+                          >
+                            <Pencil className="h-3 w-3" />
+                          </button>
+                          <button
+                            onClick={() => void deleteCollection(col.id)}
+                            className="opacity-0 group-hover:opacity-100 p-0.5 hover:text-destructive transition-opacity"
+                            title="Delete shelf"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                          <span className="text-[10px] font-mono opacity-80 min-w-[14px] text-right">
+                            {count}
+                          </span>
+                        </div>
                       </div>
-                      <span className="text-[10px] font-mono opacity-80">{count}</span>
-                    </button>
-                  );
-                })}
+                    );
+                  })
+                )}
               </div>
             </div>
 
@@ -300,23 +438,32 @@ export const Library: React.FC = () => {
             )}
           </div>
 
-          {/* Reading Statistics Card */}
-          <div className="px-4 py-3 mx-3 mb-2 rounded-xl bg-muted/40 border border-border/60">
+          {/* Live SQLite Reading Statistics Card */}
+          <div
+            className="px-4 py-3 mx-3 mb-2 rounded-xl bg-muted/40 border border-border/60"
+            title={`Total read: ${formatTime(stats.totalTime)} • Finished: ${stats.booksRead}/${stats.totalBooks}`}
+          >
             <div className="flex items-center justify-between text-xs mb-2">
               <span className="font-semibold text-foreground/90 flex items-center">
                 <Flame className="h-3.5 w-3.5 text-amber-500 mr-1" />
                 Reading Stats
               </span>
-              <span className="text-[10px] text-muted-foreground font-mono">Daily Goal</span>
+              <span className="text-[10px] text-muted-foreground font-mono">
+                {stats.booksRead} finished
+              </span>
             </div>
             <div className="grid grid-cols-2 gap-2 text-center text-xs">
               <div className="rounded-lg bg-card/60 p-1.5 border border-border/40">
                 <span className="block text-[10px] text-muted-foreground">Streak</span>
-                <span className="font-bold text-foreground">3 Days 🔥</span>
+                <span className="font-bold text-foreground">
+                  {stats.streakDays} {stats.streakDays === 1 ? 'Day' : 'Days'}
+                </span>
               </div>
               <div className="rounded-lg bg-card/60 p-1.5 border border-border/40">
                 <span className="block text-[10px] text-muted-foreground">Today</span>
-                <span className="font-bold text-foreground">25 mins</span>
+                <span className="font-bold text-foreground">
+                  {formatTodayDuration(stats.todayTime)}
+                </span>
               </div>
             </div>
           </div>
@@ -351,6 +498,7 @@ export const Library: React.FC = () => {
           <div className="relative w-80">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
             <Input
+              ref={searchInputRef}
               value={searchQuery}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search title, author, tag... (Ctrl+F)"
@@ -358,7 +506,7 @@ export const Library: React.FC = () => {
             />
           </div>
 
-          {/* Controls: Theme Selector, Sample Books, Sort, View mode, Import */}
+          {/* Controls */}
           <div className="flex items-center space-x-3">
             {/* Theme switcher pill */}
             <div className="flex items-center rounded-xl border border-border/80 bg-muted/40 p-1 space-x-0.5">
@@ -495,19 +643,18 @@ export const Library: React.FC = () => {
 
         {/* ─── Gallery Area with Optional Continue Reading Hero ─── */}
         <div className="flex-1 overflow-y-auto p-6 space-y-6">
-          {/* Continue Reading Hero Banner (Shown when user has a recent book) */}
           {recentlyReadBook && (
             <div className="relative overflow-hidden rounded-2xl border border-primary/20 bg-gradient-to-r from-primary/10 via-card to-card p-6 shadow-lg shadow-primary/5">
               <div className="flex flex-col sm:flex-row items-center justify-between gap-6">
                 <div className="flex items-center space-x-5">
-                  {/* Miniature 3D cover thumbnail */}
                   <div className="relative h-24 w-16 flex-shrink-0 overflow-hidden rounded-lg shadow-md book-card-shadow">
                     <div className="book-spine-crease" />
-                    {recentlyReadBook.coverPath ? (
+                    {heroCoverUrl && !heroImgError ? (
                       <img
-                        src={`file://${recentlyReadBook.coverPath}`}
+                        src={heroCoverUrl}
                         alt={recentlyReadBook.title}
                         className="h-full w-full object-cover"
+                        onError={() => setHeroImgError(true)}
                       />
                     ) : (
                       <div className="flex h-full w-full items-center justify-center bg-primary/20 font-serif font-bold text-primary">
@@ -564,7 +711,6 @@ export const Library: React.FC = () => {
 
           {/* Book Gallery / List */}
           {filteredBooks.length === 0 ? (
-            /* Empty State */
             <div className="flex h-[50vh] flex-col items-center justify-center text-center p-8 rounded-2xl border border-dashed border-border/80 bg-card/30">
               <div className="rounded-2xl bg-gradient-to-tr from-primary/20 to-indigo-500/20 p-5 text-primary mb-4 shadow-inner">
                 <Sparkles className="h-8 w-8" />
@@ -572,8 +718,8 @@ export const Library: React.FC = () => {
               <h2 className="text-xl font-bold tracking-tight mb-2">No books found</h2>
               <p className="text-sm text-muted-foreground max-w-md mb-6 leading-relaxed">
                 {books.length === 0
-                  ? 'Your library is empty. Click "Load Sample Books" below to instantly enjoy public-domain classics, or import your own e-books!'
-                  : 'No books match your current search or format filter.'}
+                  ? 'Your library is empty. Click "Load Sample Classics" below to instantly enjoy public-domain classics, or import your own e-books!'
+                  : 'No books match your current search or filter.'}
               </p>
               <div className="flex items-center space-x-3">
                 <Button
@@ -604,9 +750,11 @@ export const Library: React.FC = () => {
                 <BookCard
                   key={book.id}
                   book={book}
+                  collections={collections}
                   onOpen={openBook}
                   onEdit={setEditingBook}
                   onDelete={deleteBook}
+                  onToggleCollection={toggleBookCollection}
                 />
               ))}
             </div>
@@ -616,9 +764,11 @@ export const Library: React.FC = () => {
                 <BookRow
                   key={book.id}
                   book={book}
+                  collections={collections}
                   onOpen={openBook}
                   onEdit={setEditingBook}
                   onDelete={deleteBook}
+                  onToggleCollection={toggleBookCollection}
                 />
               ))}
             </div>
@@ -627,10 +777,7 @@ export const Library: React.FC = () => {
       </main>
 
       {/* Dialogs */}
-      <ImportDialog
-        open={importDialogOpen}
-        onOpenChange={setImportDialogOpen}
-      />
+      <ImportDialog open={importDialogOpen} onOpenChange={setImportDialogOpen} />
 
       <EditBookDialog
         book={editingBook}

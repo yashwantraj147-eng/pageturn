@@ -1,23 +1,30 @@
 import path from 'path';
-import { app } from 'electron';
+import crypto from 'crypto';
 import Database from 'better-sqlite3';
-import { DB_FILENAME } from '../shared/constants';
+import { DB_FILENAME, DEFAULT_APP_SETTINGS } from '../shared/constants';
 import type {
   BookMeta,
   Collection,
   Annotation,
   ReadingSession,
+  ReadingStatsSummary,
   AppSettings,
 } from '../shared/types';
-import { DEFAULT_APP_SETTINGS } from '../shared/constants';
 
-let db: Database.Database;
+let db: Database.Database | null = null;
+let activeDbPath: string | null = null;
 
 /* ─────────────────────────── Initialisation ─────────────────────────── */
 
-export function initDatabase(): void {
-  const dbPath = path.join(app.getPath('userData'), DB_FILENAME);
-  db = new Database(dbPath);
+export function initDatabase(customDbPath?: string): void {
+  let dbPath = customDbPath;
+  if (!dbPath) {
+    const { app } = require('electron');
+    dbPath = path.join(app.getPath('userData'), DB_FILENAME);
+  }
+  activeDbPath = dbPath!;
+  _stmts = null;
+  db = new Database(activeDbPath);
 
   db.pragma('journal_mode = WAL');
   db.pragma('foreign_keys = ON');
@@ -159,6 +166,7 @@ interface Stmts {
 let _stmts: Stmts | null = null;
 
 function getStmts(): Stmts {
+  if (!db) throw new Error('Database is not initialized');
   if (_stmts) return _stmts;
   _stmts = {
     insertBook: db.prepare(`
@@ -194,7 +202,7 @@ function getStmts(): Stmts {
     getSetting: db.prepare('SELECT value FROM settings WHERE key = ?'),
     setSetting: db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)'),
     totalBooks: db.prepare('SELECT COUNT(*) as count FROM books'),
-    totalTime: db.prepare('SELECT COALESCE(SUM(endTime - startTime), 0) as total FROM reading_sessions'),
+    totalTime: db.prepare('SELECT COALESCE(SUM(MAX(0, endTime - startTime)), 0) as total FROM reading_sessions'),
     booksRead: db.prepare('SELECT COUNT(*) as count FROM books WHERE progress >= 0.95'),
   };
   return _stmts;
@@ -275,7 +283,7 @@ export function updateBook(id: string, updates: Partial<BookMeta>): void {
 
   if (setClauses.length > 0) {
     values.push(id);
-    db.prepare(`UPDATE books SET ${setClauses.join(', ')} WHERE id = ?`).run(...values);
+    db!.prepare(`UPDATE books SET ${setClauses.join(', ')} WHERE id = ?`).run(...values);
   }
 
   // Handle collection associations
@@ -322,7 +330,7 @@ export function updateCollection(id: string, updates: Partial<Collection>): void
   }
   if (setClauses.length > 0) {
     values.push(id);
-    db.prepare(`UPDATE collections SET ${setClauses.join(', ')} WHERE id = ?`).run(...values);
+    db!.prepare(`UPDATE collections SET ${setClauses.join(', ')} WHERE id = ?`).run(...values);
   }
 }
 
@@ -368,7 +376,7 @@ export function updateAnnotation(id: string, updates: Partial<Annotation>): void
       values.push(Date.now());
     }
     values.push(id);
-    db.prepare(`UPDATE annotations SET ${setClauses.join(', ')} WHERE id = ?`).run(...values);
+    db!.prepare(`UPDATE annotations SET ${setClauses.join(', ')} WHERE id = ?`).run(...values);
   }
 }
 
@@ -454,11 +462,55 @@ export function getReadingSessions(bookId: string): ReadingSession[] {
   return stmts.getSessions.all(bookId) as ReadingSession[];
 }
 
-export function getStats(): { totalBooks: number; totalTime: number; booksRead: number } {
+function toLocalDateKey(ms: number): string {
+  const d = new Date(ms);
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+export function getStats(nowMs = Date.now()): ReadingStatsSummary {
+  if (!db) throw new Error('Database is not initialized');
   const totalBooks = (stmts.totalBooks.get() as any).count;
   const totalTime = (stmts.totalTime.get() as any).total;
   const booksRead = (stmts.booksRead.get() as any).count;
-  return { totalBooks, totalTime, booksRead };
+
+  const allSessions = db
+    .prepare('SELECT startTime, endTime FROM reading_sessions WHERE endTime > startTime')
+    .all() as { startTime: number; endTime: number }[];
+
+  const startOfToday = new Date(nowMs);
+  startOfToday.setHours(0, 0, 0, 0);
+  const todayStartMs = startOfToday.getTime();
+  const todayEndMs = todayStartMs + 86400000;
+
+  let todayTime = 0;
+  const activeDays = new Set<string>();
+
+  for (const s of allSessions) {
+    activeDays.add(toLocalDateKey(s.startTime));
+    activeDays.add(toLocalDateKey(Math.max(s.startTime, s.endTime - 1)));
+    const overlapStart = Math.max(s.startTime, todayStartMs);
+    const overlapEnd = Math.min(s.endTime, todayEndMs);
+    if (overlapEnd > overlapStart) {
+      todayTime += overlapEnd - overlapStart;
+    }
+  }
+
+  let streakDays = 0;
+  const cursor = new Date(nowMs);
+  cursor.setHours(0, 0, 0, 0);
+
+  if (!activeDays.has(toLocalDateKey(cursor.getTime()))) {
+    cursor.setDate(cursor.getDate() - 1);
+  }
+  while (activeDays.has(toLocalDateKey(cursor.getTime()))) {
+    streakDays++;
+    cursor.setDate(cursor.getDate() - 1);
+  }
+
+  return { totalBooks, totalTime, booksRead, todayTime, streakDays };
 }
 
 /* ─────────────────────────── Settings ─────────────────────────── */
@@ -488,8 +540,14 @@ export function setSettings(updates: Partial<AppSettings>): void {
 
 /* ─────────────────────────── Close ─────────────────────────── */
 
+export function getActiveDatabasePath(): string | null {
+  return activeDbPath;
+}
+
 export function closeDatabase(): void {
   if (db) {
     db.close();
+    db = null;
+    _stmts = null;
   }
 }

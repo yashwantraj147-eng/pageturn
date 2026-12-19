@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { Folder } from 'lucide-react';
 import type { BookMeta } from '../../../shared/types';
 import {
   Dialog,
@@ -22,12 +23,13 @@ export const EditBookDialog: React.FC<EditBookDialogProps> = ({
   open,
   onOpenChange,
 }) => {
-  const { updateBook } = useLibraryStore();
+  const { updateBook, collections } = useLibraryStore();
   const [title, setTitle] = useState('');
   const [author, setAuthor] = useState('');
   const [publisher, setPublisher] = useState('');
   const [tags, setTags] = useState('');
   const [description, setDescription] = useState('');
+  const [selectedCollections, setSelectedCollections] = useState<string[]>([]);
 
   useEffect(() => {
     if (book) {
@@ -36,8 +38,17 @@ export const EditBookDialog: React.FC<EditBookDialogProps> = ({
       setPublisher(book.publisher || '');
       setTags((book.tags || []).join(', '));
       setDescription(book.description || '');
+      setSelectedCollections(book.collectionIds || []);
     }
   }, [book]);
+
+  const toggleCollection = (collectionId: string) => {
+    setSelectedCollections((prev) =>
+      prev.includes(collectionId)
+        ? prev.filter((id) => id !== collectionId)
+        : [...prev, collectionId]
+    );
+  };
 
   const handleSave = async () => {
     if (!book) return;
@@ -52,6 +63,7 @@ export const EditBookDialog: React.FC<EditBookDialogProps> = ({
       publisher: publisher.trim() || undefined,
       tags: tagList,
       description: description.trim() || undefined,
+      collectionIds: selectedCollections,
     });
     onOpenChange(false);
   };
@@ -108,6 +120,34 @@ export const EditBookDialog: React.FC<EditBookDialogProps> = ({
             />
           </div>
 
+          {collections.length > 0 && (
+            <div>
+              <label className="text-xs font-semibold text-muted-foreground mb-1.5 block">
+                Collections / Shelves
+              </label>
+              <div className="flex flex-wrap gap-1.5">
+                {collections.map((col) => {
+                  const active = selectedCollections.includes(col.id);
+                  return (
+                    <button
+                      key={col.id}
+                      type="button"
+                      onClick={() => toggleCollection(col.id)}
+                      className={`inline-flex items-center space-x-1.5 rounded-lg px-2.5 py-1 text-xs border transition-colors ${
+                        active
+                          ? 'bg-primary text-primary-foreground border-primary font-medium'
+                          : 'bg-muted/40 text-muted-foreground border-border hover:text-foreground'
+                      }`}
+                    >
+                      <Folder className="h-3 w-3" />
+                      <span>{col.name}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           <div>
             <label className="text-xs font-semibold text-muted-foreground mb-1 block">
               Description
@@ -131,4 +171,3 @@ export const EditBookDialog: React.FC<EditBookDialogProps> = ({
     </Dialog>
   );
 };
-

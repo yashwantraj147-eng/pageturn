@@ -9,6 +9,7 @@ describe('format-detect', () => {
   let tempDir: string;
   let epubPath: string;
   let epubDrmPath: string;
+  let epubDeflatedDrmPath: string;
   let pdfPath: string;
   let mobiPath: string;
   let txtPath: string;
@@ -38,6 +39,19 @@ describe('format-detect', () => {
     const drmBuf = await drmZip.generateAsync({ type: 'nodebuffer' });
     epubDrmPath = path.join(tempDir, 'drm.epub');
     await fsp.writeFile(epubDrmPath, drmBuf);
+
+    // 2b. EPUB with DEFLATE-compressed META-INF/encryption.xml
+    const deflatedDrmZip = new JSZip();
+    deflatedDrmZip.file('mimetype', 'application/epub+zip', { compression: 'STORE' });
+    deflatedDrmZip.file('META-INF/container.xml', '<container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>', { compression: 'DEFLATE' });
+    deflatedDrmZip.file(
+      'META-INF/encryption.xml',
+      '<encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><EncryptedData><EncryptionMethod Algorithm="http://ns.adobe.com/adept"/></EncryptedData></encryption>',
+      { compression: 'DEFLATE' }
+    );
+    const deflatedBuf = await deflatedDrmZip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+    epubDeflatedDrmPath = path.join(tempDir, 'drm-deflated.epub');
+    await fsp.writeFile(epubDeflatedDrmPath, deflatedBuf);
 
     // 3. PDF
     pdfPath = path.join(tempDir, 'test.pdf');
@@ -80,6 +94,13 @@ describe('format-detect', () => {
 
   it('should detect DRM in encrypted EPUB', async () => {
     const res = await detectFormat(epubDrmPath);
+    expect(res).not.toBeNull();
+    expect(res?.format).toBe('epub');
+    expect(res?.drm).toBe(true);
+  });
+
+  it('should detect DRM when encryption.xml is DEFLATE-compressed', async () => {
+    const res = await detectFormat(epubDeflatedDrmPath);
     expect(res).not.toBeNull();
     expect(res?.format).toBe('epub');
     expect(res?.drm).toBe(true);

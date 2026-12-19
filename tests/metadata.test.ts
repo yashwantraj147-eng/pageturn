@@ -10,6 +10,7 @@ describe('metadata extraction', () => {
   let coversDir: string;
   let epubPath: string;
   let pdfPath: string;
+  let mobiPath: string;
   let txtPath: string;
   let htmlPath: string;
 
@@ -65,6 +66,34 @@ describe('metadata extraction', () => {
       htmlPath,
       '<!DOCTYPE html><html><head><title>Dracula</title><meta name="author" content="Bram Stoker"></head><body><h1>Chapter 1</h1></body></html>'
     );
+
+    // Mock MOBI with PDB header (BOOKMOBI), MOBI header, full title, and EXTH author record
+    mobiPath = path.join(tempDir, 'dune.mobi');
+    const firstRecOffset = 128;
+    const mobiHdrLen = 232;
+    const titleStr = 'Dune';
+    const authorStr = 'Frank Herbert';
+    const exthRecLen = 8 + authorStr.length;
+    const exthOffset = 16 + mobiHdrLen;
+    const titleOffset = exthOffset + 12 + exthRecLen;
+    const mobiBuf = Buffer.alloc(firstRecOffset + titleOffset + titleStr.length + 16);
+    mobiBuf.write('BOOKMOBI', 60, 'ascii');
+    mobiBuf.writeUInt16BE(1, 76); // numRecords
+    mobiBuf.writeUInt32BE(firstRecOffset, 78); // firstRecordOffset
+    mobiBuf.write('MOBI', firstRecOffset + 16, 'ascii');
+    mobiBuf.writeUInt32BE(mobiHdrLen, firstRecOffset + 20);
+    mobiBuf.writeUInt32BE(65001, firstRecOffset + 28); // UTF-8
+    mobiBuf.writeUInt32BE(titleOffset, firstRecOffset + 84);
+    mobiBuf.writeUInt32BE(titleStr.length, firstRecOffset + 88);
+    mobiBuf.writeUInt32BE(0x40, firstRecOffset + 128); // EXTH present flag
+    mobiBuf.write('EXTH', firstRecOffset + exthOffset, 'ascii');
+    mobiBuf.writeUInt32BE(12 + exthRecLen, firstRecOffset + exthOffset + 4);
+    mobiBuf.writeUInt32BE(1, firstRecOffset + exthOffset + 8); // 1 record
+    mobiBuf.writeUInt32BE(100, firstRecOffset + exthOffset + 12); // Author type
+    mobiBuf.writeUInt32BE(exthRecLen, firstRecOffset + exthOffset + 16);
+    mobiBuf.write(authorStr, firstRecOffset + exthOffset + 20, 'utf8');
+    mobiBuf.write(titleStr, firstRecOffset + titleOffset, 'utf8');
+    await fsp.writeFile(mobiPath, mobiBuf);
   });
 
   afterAll(async () => {
@@ -100,6 +129,12 @@ describe('metadata extraction', () => {
     const meta = await extractMetadata(htmlPath, 'html', coversDir);
     expect(meta.title).toBe('Dracula');
     expect(meta.author).toBe('Bram Stoker');
+  });
+
+  it('should extract title and EXTH author from MOBI header', async () => {
+    const meta = await extractMetadata(mobiPath, 'mobi', coversDir);
+    expect(meta.title).toBe('Dune');
+    expect(meta.author).toBe('Frank Herbert');
   });
 });
 

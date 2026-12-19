@@ -71,6 +71,14 @@ export interface ReadingSession {
   endProgress: number;
 }
 
+export interface ReadingStatsSummary {
+  totalBooks: number;
+  totalTime: number;
+  booksRead: number;
+  todayTime: number;
+  streakDays: number;
+}
+
 /* ─── Settings ─── */
 export type ThemeName = 'light' | 'dark' | 'sepia' | 'night' | 'custom';
 
@@ -105,7 +113,7 @@ export interface AppSettings {
 /* ─── IPC Channel Map ─── */
 export interface IpcChannels {
   // File operations
-  'file:open-dialog': { args: []; result: string | null };
+  'file:open-dialog': { args: []; result: string[] };
   'file:open-path': { args: [string]; result: Buffer };
   'file:read': { args: [string]; result: Uint8Array };
   'file:scan-folder': { args: [string?]; result: string[] };
@@ -136,7 +144,7 @@ export interface IpcChannels {
   // Database – Stats
   'db:add-reading-session': { args: [Omit<ReadingSession, 'id'>]; result: void };
   'db:get-reading-sessions': { args: [string]; result: ReadingSession[] };
-  'db:get-stats': { args: []; result: { totalBooks: number; totalTime: number; booksRead: number } };
+  'db:get-stats': { args: []; result: ReadingStatsSummary };
 
   // Settings
   'settings:get': { args: []; result: AppSettings };

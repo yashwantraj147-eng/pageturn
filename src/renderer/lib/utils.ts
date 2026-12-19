@@ -44,3 +44,11 @@ export function generateId(): string {
   return Math.random().toString(36).substring(2, 15);
 }
 
+export function getCoverUrl(coverPath?: string): string | undefined {
+  if (!coverPath) return undefined;
+  const normalized = coverPath.replace(/\\/g, '/');
+  const basename = normalized.split('/').pop();
+  if (!basename) return undefined;
+  return `pageturn-media://cover/${encodeURIComponent(basename)}`;
+}
+

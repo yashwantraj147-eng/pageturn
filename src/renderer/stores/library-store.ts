@@ -1,13 +1,16 @@
 import { create } from 'zustand';
-import type { BookMeta, BookFormat, Collection } from '../../shared/types';
+import type { BookMeta, BookFormat, Collection, ReadingStatsSummary } from '../../shared/types';
+
+export type LibraryFormatFilter = BookFormat | 'all';
 
 interface LibraryState {
   books: BookMeta[];
   collections: Collection[];
+  stats: ReadingStatsSummary;
   searchQuery: string;
   sortBy: 'title' | 'author' | 'lastRead' | 'dateAdded';
   sortOrder: 'asc' | 'desc';
-  filterFormat: BookFormat | 'all';
+  filterFormat: LibraryFormatFilter;
   filterTag: string | 'all';
   filterCollectionId: string | 'all';
   viewMode: 'grid' | 'list';
@@ -17,16 +20,21 @@ interface LibraryState {
 
   loadBooks: () => Promise<void>;
   loadCollections: () => Promise<void>;
+  loadStats: () => Promise<void>;
+  loadPreferences: () => Promise<void>;
   addBook: (book: Omit<BookMeta, 'id'>) => Promise<BookMeta>;
   updateBook: (id: string, updates: Partial<BookMeta>) => Promise<void>;
   deleteBook: (id: string) => Promise<void>;
   importFile: (filePath?: string) => Promise<BookMeta | null>;
+  importFiles: () => Promise<BookMeta[]>;
   scanFolder: (folderPath?: string) => Promise<number>;
   addCollection: (name: string, color?: string) => Promise<Collection>;
+  updateCollection: (id: string, updates: Partial<Collection>) => Promise<void>;
   deleteCollection: (id: string) => Promise<void>;
+  toggleBookCollection: (bookId: string, collectionId: string) => Promise<void>;
   setSearch: (query: string) => void;
   setSort: (by: LibraryState['sortBy'], order?: 'asc' | 'desc') => void;
-  setFilterFormat: (format: BookFormat | 'all') => void;
+  setFilterFormat: (format: LibraryFormatFilter) => void;
   setFilterTag: (tag: string | 'all') => void;
   setFilterCollectionId: (collectionId: string | 'all') => void;
   setViewMode: (mode: 'grid' | 'list') => void;
@@ -34,9 +42,24 @@ interface LibraryState {
   getFilteredBooks: () => BookMeta[];
 }
 
+export function matchesFormatFilter(bookFormat: BookFormat, filter: LibraryFormatFilter): boolean {
+  if (filter === 'all') return true;
+  if (filter === 'mobi') return bookFormat === 'mobi' || bookFormat === 'azw3' || bookFormat === 'kf8';
+  if (filter === 'cbz') return bookFormat === 'cbz' || bookFormat === 'cbr';
+  if (filter === 'markdown') return bookFormat === 'markdown' || bookFormat === 'txt' || bookFormat === 'html';
+  return bookFormat === filter;
+}
+
 export const useLibraryStore = create<LibraryState>((set, get) => ({
   books: [],
   collections: [],
+  stats: {
+    totalBooks: 0,
+    totalTime: 0,
+    booksRead: 0,
+    todayTime: 0,
+    streakDays: 0,
+  },
   searchQuery: '',
   sortBy: 'dateAdded',
   sortOrder: 'desc',
@@ -69,9 +92,34 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     }
   },
 
+  loadStats: async () => {
+    try {
+      const stats = await window.api.invoke('db:get-stats');
+      if (stats) set({ stats });
+    } catch (err) {
+      console.error('Failed to load stats:', err);
+    }
+  },
+
+  loadPreferences: async () => {
+    try {
+      const appSettings = await window.api.invoke('settings:get');
+      if (appSettings) {
+        set({
+          viewMode: appSettings.libraryView || 'grid',
+          sortBy: appSettings.librarySortBy || 'dateAdded',
+          sortOrder: appSettings.librarySortOrder || 'desc',
+        });
+      }
+    } catch (err) {
+      console.warn('Failed to load library preferences:', err);
+    }
+  },
+
   addBook: async (bookData) => {
     const newBook = await window.api.invoke('db:add-book', bookData);
     set((state) => ({ books: [newBook, ...state.books] }));
+    void get().loadStats();
     return newBook;
   },
 
@@ -88,13 +136,15 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       books: state.books.filter((b) => b.id !== id),
       selectedBookId: state.selectedBookId === id ? null : state.selectedBookId,
     }));
+    void get().loadStats();
   },
 
   importFile: async (filePath) => {
     try {
       let targetPath = filePath;
       if (!targetPath) {
-        targetPath = (await window.api.invoke('file:open-dialog')) || undefined;
+        const picked = await window.api.invoke('file:open-dialog');
+        targetPath = picked?.[0];
       }
       if (!targetPath) return null;
 
@@ -107,11 +157,46 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
             : [imported, ...state.books],
         };
       });
+      void get().loadStats();
       return imported;
     } catch (err: any) {
       set({ error: err?.message || 'Failed to import file' });
       throw err;
     }
+  },
+
+  importFiles: async () => {
+    const filePaths = await window.api.invoke('file:open-dialog');
+    if (!filePaths || filePaths.length === 0) return [];
+
+    const importedList: BookMeta[] = [];
+    let lastError: Error | null = null;
+
+    for (const fp of filePaths) {
+      try {
+        const imported = await window.api.invoke('db:import-file', fp);
+        importedList.push(imported);
+        set((state) => {
+          const exists = state.books.some((b) => b.id === imported.id);
+          return {
+            books: exists
+              ? state.books.map((b) => (b.id === imported.id ? imported : b))
+              : [imported, ...state.books],
+          };
+        });
+      } catch (err: any) {
+        lastError = err instanceof Error ? err : new Error(err?.message || 'Failed to import file');
+      }
+    }
+
+    if (importedList.length > 0) {
+      void get().loadStats();
+    }
+    if (importedList.length === 0 && lastError) {
+      set({ error: lastError.message });
+      throw lastError;
+    }
+    return importedList;
   },
 
   scanFolder: async (folderPath) => {
@@ -120,6 +205,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       let count = 0;
       for (const fp of files) {
         try {
+          const existing = get().books.some((b) => b.filePath === fp);
           const imported = await window.api.invoke('db:import-file', fp);
           set((state) => {
             const exists = state.books.some((b) => b.id === imported.id);
@@ -129,11 +215,12 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
                 : [imported, ...state.books],
             };
           });
-          count++;
+          if (!existing) count++;
         } catch (e) {
           console.warn('Failed to import file during scan:', fp, e);
         }
       }
+      void get().loadStats();
       return count;
     } catch (err: any) {
       set({ error: err?.message || 'Failed to scan folder' });
@@ -147,24 +234,52 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     return col;
   },
 
+  updateCollection: async (id, updates) => {
+    await window.api.invoke('db:update-collection', id, updates);
+    set((state) => ({
+      collections: state.collections.map((c) => (c.id === id ? { ...c, ...updates } : c)),
+    }));
+  },
+
   deleteCollection: async (id) => {
     await window.api.invoke('db:delete-collection', id);
     set((state) => ({
       collections: state.collections.filter((c) => c.id !== id),
+      books: state.books.map((b) => ({
+        ...b,
+        collectionIds: (b.collectionIds || []).filter((cid) => cid !== id),
+      })),
       filterCollectionId: state.filterCollectionId === id ? 'all' : state.filterCollectionId,
     }));
   },
 
+  toggleBookCollection: async (bookId, collectionId) => {
+    const book = get().books.find((b) => b.id === bookId);
+    if (!book) return;
+    const current = book.collectionIds || [];
+    const next = current.includes(collectionId)
+      ? current.filter((cid) => cid !== collectionId)
+      : [...current, collectionId];
+    await get().updateBook(bookId, { collectionIds: next });
+  },
+
   setSearch: (query) => set({ searchQuery: query }),
-  setSort: (by, order) =>
-    set((state) => ({
-      sortBy: by,
-      sortOrder: order || (state.sortBy === by && state.sortOrder === 'asc' ? 'desc' : 'asc'),
-    })),
+  setSort: (by, order) => {
+    const nextOrder =
+      order || (get().sortBy === by && get().sortOrder === 'asc' ? 'desc' : 'asc');
+    set({ sortBy: by, sortOrder: nextOrder });
+    void window.api.invoke('settings:set', {
+      librarySortBy: by,
+      librarySortOrder: nextOrder,
+    });
+  },
   setFilterFormat: (format) => set({ filterFormat: format }),
   setFilterTag: (tag) => set({ filterTag: tag }),
   setFilterCollectionId: (id) => set({ filterCollectionId: id }),
-  setViewMode: (mode) => set({ viewMode: mode }),
+  setViewMode: (mode) => {
+    set({ viewMode: mode });
+    void window.api.invoke('settings:set', { libraryView: mode });
+  },
   selectBook: (id) => set({ selectedBookId: id }),
 
   getFilteredBooks: () => {
@@ -173,7 +288,6 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
 
     return books
       .filter((b) => {
-        // Search
         if (searchQuery.trim()) {
           const q = searchQuery.toLowerCase();
           const matchTitle = b.title.toLowerCase().includes(q);
@@ -182,17 +296,14 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
           if (!matchTitle && !matchAuthor && !matchTags) return false;
         }
 
-        // Format
-        if (filterFormat !== 'all' && b.format !== filterFormat) {
+        if (!matchesFormatFilter(b.format, filterFormat)) {
           return false;
         }
 
-        // Tag
         if (filterTag !== 'all' && !b.tags?.includes(filterTag)) {
           return false;
         }
 
-        // Collection
         if (filterCollectionId !== 'all' && !b.collectionIds?.includes(filterCollectionId)) {
           return false;
         }
@@ -214,4 +325,3 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       });
   },
 }));
-

@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState, useCallback } from 'react';
+import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
+import DOMPurify from 'dompurify';
 import JSZip from 'jszip';
 import { marked } from 'marked';
 import mammoth from 'mammoth';
@@ -687,17 +688,38 @@ export const BookRenderer: React.FC<BookRendererProps> = ({
   };
 
   /* ─────────────────────────────────────────────────────────────
-     Styling calculation based on ReaderSettings
+     Styling calculation & HTML sanitization
      ───────────────────────────────────────────────────────────── */
   const currentChapter = chapters[currentChapterIdx];
-  const isSepia = settings.theme === 'sepia';
-  const isDark = settings.theme === 'dark';
+  const sanitizedChapterHtml = useMemo(() => {
+    const raw = currentChapter?.html || '';
+    if (!raw) return '';
+    return DOMPurify.sanitize(raw, {
+      FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'form'],
+      FORBID_ATTR: ['onerror', 'onload', 'onclick', 'onmouseover', 'onfocus', 'onmouseenter'],
+      ALLOWED_URI_REGEXP: /^(?:https?:\/\/|mailto:|#|data:image\/(?:png|jpeg|jpg|gif|webp|svg\+xml);base64,)/i,
+    });
+  }, [currentChapter?.html]);
 
-  const themeColors = isSepia
-    ? { bg: '#fbf0d9', text: '#2e241c' }
-    : isDark
-    ? { bg: '#0f172a', text: '#f1f5f9' }
-    : { bg: '#ffffff', text: '#111827' };
+  const isNight = settings.theme === 'night';
+  const isSepia = settings.theme === 'sepia';
+  const isDark =
+    settings.theme === 'dark' ||
+    (settings.theme === 'light' &&
+      settings.autoTheme &&
+      typeof window !== 'undefined' &&
+      window.matchMedia('(prefers-color-scheme: dark)').matches);
+
+  const themeColors =
+    settings.theme === 'custom'
+      ? { bg: settings.customBg || '#ffffff', text: settings.customFg || '#111827' }
+      : isNight
+      ? { bg: '#000000', text: '#e5e7eb' }
+      : isSepia
+      ? { bg: '#fbf0d9', text: '#2e241c' }
+      : isDark
+      ? { bg: '#0f172a', text: '#f1f5f9' }
+      : { bg: '#ffffff', text: '#111827' };
 
   return (
     <div
@@ -832,8 +854,10 @@ export const BookRenderer: React.FC<BookRendererProps> = ({
                     overflowY: 'auto',
                   }),
             }}
-            className="prose prose-neutral dark:prose-invert max-w-none transition-colors duration-200 select-text"
-            dangerouslySetInnerHTML={{ __html: currentChapter?.html || '' }}
+            className={`prose prose-neutral ${
+              isDark || isNight ? 'prose-invert' : ''
+            } max-w-none transition-colors duration-200 select-text`}
+            dangerouslySetInnerHTML={{ __html: sanitizedChapterHtml }}
           />
         )}
 

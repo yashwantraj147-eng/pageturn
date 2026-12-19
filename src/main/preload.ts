@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer, IpcRendererEvent } from 'electron';
+import { contextBridge, ipcRenderer, webUtils, IpcRendererEvent } from 'electron';
 import type { IpcChannels } from '../shared/types';
 
 const listeners = new Map<Function, (event: IpcRendererEvent, ...args: any[]) => void>();
@@ -30,6 +30,14 @@ contextBridge.exposeInMainWorld('api', {
   onOpenFile(callback: (filePath: string) => void): void {
     const wrapped = (_event: IpcRendererEvent, filePath: string) => callback(filePath);
     ipcRenderer.on('open-file', wrapped);
+  },
+
+  getPathForFile(file: File): string {
+    try {
+      return webUtils.getPathForFile(file);
+    } catch {
+      return (file as any).path || '';
+    }
   },
 });
 

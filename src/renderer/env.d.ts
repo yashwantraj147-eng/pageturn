@@ -11,6 +11,7 @@ declare global {
       on(channel: string, callback: (...args: any[]) => void): void;
       off(channel: string, callback: (...args: any[]) => void): void;
       onOpenFile(callback: (filePath: string) => void): void;
+      getPathForFile(file: File): string;
     };
   }
 }

@@ -25,6 +25,8 @@ import { Input } from '../ui/input';
 export const Reader: React.FC = () => {
   const {
     currentBook,
+    currentPage,
+    currentChapter,
     settings,
     isTocOpen,
     isAnnotationPanelOpen,
@@ -42,7 +44,8 @@ export const Reader: React.FC = () => {
     closeBook,
   } = useReaderStore();
 
-  const { addHighlight, addNote } = useAnnotationStore();
+  const { annotations, loadAnnotations, addHighlight, addNote, addBookmark, deleteAnnotation } =
+    useAnnotationStore();
   const {
     isSpeaking,
     isPaused,
@@ -77,6 +80,12 @@ export const Reader: React.FC = () => {
   // Search state
   const [isSearching, setIsSearching] = useState(false);
 
+  React.useEffect(() => {
+    if (currentBook?.id) {
+      void loadAnnotations(currentBook.id);
+    }
+  }, [currentBook?.id]);
+
   // Keyboard navigation handlers
   const handleNextPage = () => {
     (window as any).__readerNavigate?.next();
@@ -86,11 +95,26 @@ export const Reader: React.FC = () => {
     (window as any).__readerNavigate?.prev();
   };
 
+  const handleToggleBookmark = async () => {
+    if (!currentBook) return;
+    const existing = annotations.find((a) => a.type === 'bookmark' && a.page === currentPage);
+    if (existing) {
+      await deleteAnnotation(existing.id);
+    } else {
+      await addBookmark({
+        bookId: currentBook.id,
+        page: currentPage,
+        chapter: currentChapter,
+      });
+    }
+  };
+
   useKeyboard({
     ArrowRight: handleNextPage,
     ArrowLeft: handlePrevPage,
     space: handleNextPage,
     F11: toggleFullscreen,
+    'ctrl+b': () => void handleToggleBookmark(),
     'ctrl+f': () => toggleSearch(),
     'ctrl+t': () => toggleToc(),
     'ctrl+l': () => handleCloseBook(),
@@ -155,14 +179,17 @@ export const Reader: React.FC = () => {
       const results: { text: string; chapter?: string }[] = [];
       const contentEl = document.querySelector('.prose');
       if (contentEl) {
+        const escapedQuery = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
         const text = contentEl.textContent || '';
-        const regex = new RegExp(`([^.?!]*?${query}[^.?!]*?[.?!])`, 'gi');
+        const regex = new RegExp(`([^.?!]*?${escapedQuery}[^.?!]*?[.?!]?)`, 'gi');
         let match;
         while ((match = regex.exec(text)) !== null) {
-          results.push({
-            text: match[1].trim(),
-            chapter: 'Current Section',
-          });
+          if (match[1].trim()) {
+            results.push({
+              text: match[1].trim(),
+              chapter: 'Current Section',
+            });
+          }
           if (results.length >= 50) break;
         }
       }

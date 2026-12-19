@@ -42,21 +42,26 @@ export const Toolbar: React.FC<ToolbarProps> = ({
     currentChapter,
   } = useReaderStore();
 
-  const { addBookmark, annotations } = useAnnotationStore();
+  const { addBookmark, deleteAnnotation, annotations } = useAnnotationStore();
 
   if (!currentBook) return null;
 
-  const isBookmarked = annotations.some(
+  const existingBookmark = annotations.find(
     (a) => a.type === 'bookmark' && a.page === currentPage
   );
+  const isBookmarked = Boolean(existingBookmark);
 
   const handleBookmark = async () => {
     if (!currentBook) return;
-    await addBookmark({
-      bookId: currentBook.id,
-      page: currentPage,
-      chapter: currentChapter,
-    });
+    if (existingBookmark) {
+      await deleteAnnotation(existingBookmark.id);
+    } else {
+      await addBookmark({
+        bookId: currentBook.id,
+        page: currentPage,
+        chapter: currentChapter,
+      });
+    }
   };
 
   return (

@@ -1,60 +1,49 @@
-import React from 'react';
-import { MoreVertical, BookOpen, Edit, Trash2, CheckCircle2, Play } from 'lucide-react';
-import type { BookMeta } from '../../../shared/types';
-import { Progress } from '../ui/progress';
+import React, { useEffect, useState } from 'react';
+import { CheckCircle2, Play } from 'lucide-react';
+import type { BookMeta, Collection } from '../../../shared/types';
 import { Badge } from '../ui/badge';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from '../ui/dropdown-menu';
-import { Button } from '../ui/button';
+import { getCoverUrl } from '../../lib/utils';
+import { BookActionsMenu } from './BookActionsMenu';
 
 interface BookCardProps {
   book: BookMeta;
+  collections: Collection[];
   onOpen: (book: BookMeta) => void;
   onEdit: (book: BookMeta) => void;
   onDelete: (id: string) => void;
+  onToggleCollection: (bookId: string, collectionId: string) => void;
 }
 
-// 5 elegant procedural cover themes for books without dedicated artwork
 const COVER_THEMES = [
   {
     bg: 'from-slate-900 via-indigo-950 to-blue-950',
     border: 'border-indigo-400/30',
     title: 'text-indigo-100',
     author: 'text-indigo-300/80',
-    accent: 'bg-indigo-500/20 text-indigo-200',
   },
   {
     bg: 'from-stone-950 via-emerald-950 to-teal-950',
     border: 'border-emerald-400/30',
     title: 'text-emerald-100',
     author: 'text-emerald-300/80',
-    accent: 'bg-emerald-500/20 text-emerald-200',
   },
   {
     bg: 'from-neutral-950 via-rose-950 to-amber-950',
     border: 'border-rose-400/30',
     title: 'text-rose-100',
     author: 'text-rose-300/80',
-    accent: 'bg-rose-500/20 text-rose-200',
   },
   {
     bg: 'from-amber-950 via-stone-900 to-amber-900',
     border: 'border-amber-400/30',
     title: 'text-amber-100',
     author: 'text-amber-300/80',
-    accent: 'bg-amber-500/20 text-amber-200',
   },
   {
     bg: 'from-zinc-950 via-purple-950 to-slate-900',
     border: 'border-purple-400/30',
     title: 'text-purple-100',
     author: 'text-purple-300/80',
-    accent: 'bg-purple-500/20 text-purple-200',
   },
 ];
 
@@ -87,10 +76,19 @@ function getFormatBadgeStyle(format: string): string {
 
 export const BookCard: React.FC<BookCardProps> = ({
   book,
+  collections,
   onOpen,
   onEdit,
   onDelete,
+  onToggleCollection,
 }) => {
+  const [imgError, setImgError] = useState(false);
+  const coverUrl = getCoverUrl(book.coverPath);
+
+  useEffect(() => {
+    setImgError(false);
+  }, [book.coverPath]);
+
   const percent = Math.round((book.progress || 0) * 100);
   const isFinished = percent >= 98;
   const theme = COVER_THEMES[getThemeIndex(book.title)];
@@ -102,24 +100,19 @@ export const BookCard: React.FC<BookCardProps> = ({
     >
       {/* ─── 3D Realistic Book Cover ─── */}
       <div className="relative aspect-[2/3] w-full overflow-hidden rounded-xl bg-muted shadow-md group-hover:shadow-xl transition-all duration-300">
-        {/* Realistic 3D spine lighting crease overlay */}
         <div className="book-spine-crease" />
 
-        {book.coverPath ? (
+        {coverUrl && !imgError ? (
           <img
-            src={`file://${book.coverPath}`}
+            src={coverUrl}
             alt={book.title}
             className="h-full w-full object-cover transition-transform duration-500 ease-out group-hover:scale-105"
-            onError={(e) => {
-              (e.target as HTMLElement).style.display = 'none';
-            }}
+            onError={() => setImgError(true)}
           />
         ) : (
-          /* Procedural Ornamental Book Jacket */
           <div
             className={`flex h-full w-full flex-col justify-between bg-gradient-to-b ${theme.bg} p-4 text-center relative overflow-hidden`}
           >
-            {/* Elegant outer & inner borders */}
             <div
               className={`absolute inset-2.5 rounded-lg border ${theme.border} pointer-events-none`}
             />
@@ -127,14 +120,12 @@ export const BookCard: React.FC<BookCardProps> = ({
               className={`absolute inset-3.5 rounded border ${theme.border} opacity-50 pointer-events-none`}
             />
 
-            {/* Top ornament / branding */}
             <div className="z-10 pt-2">
               <span className="text-[9px] font-mono uppercase tracking-[0.25em] text-white/50">
-                PageTurn Classic
+                PageTurn Edition
               </span>
             </div>
 
-            {/* Center: Book Initial & Title */}
             <div className="z-10 my-auto px-2">
               <div className="mx-auto mb-2 flex h-10 w-10 items-center justify-center rounded-full bg-white/10 backdrop-blur-sm border border-white/20">
                 <span className="font-serif text-lg font-bold text-white">
@@ -153,7 +144,6 @@ export const BookCard: React.FC<BookCardProps> = ({
               </p>
             </div>
 
-            {/* Bottom: subtle divider */}
             <div className="z-10 pb-1">
               <div className="mx-auto h-0.5 w-8 bg-white/25 rounded-full" />
             </div>
@@ -194,32 +184,15 @@ export const BookCard: React.FC<BookCardProps> = ({
           className="absolute top-2.5 right-2.5 z-30 opacity-0 group-hover:opacity-100 transition-opacity"
           onClick={(e) => e.stopPropagation()}
         >
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                variant="secondary"
-                size="icon"
-                className="h-7 w-7 rounded-full bg-background/85 backdrop-blur-md shadow hover:bg-background"
-              >
-                <MoreVertical className="h-3.5 w-3.5" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuItem onClick={() => onOpen(book)}>
-                <BookOpen className="mr-2 h-4 w-4" /> Open Reader
-              </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => onEdit(book)}>
-                <Edit className="mr-2 h-4 w-4" /> Edit Details
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem
-                className="text-destructive focus:text-destructive"
-                onClick={() => onDelete(book.id)}
-              >
-                <Trash2 className="mr-2 h-4 w-4" /> Remove Book
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
+          <BookActionsMenu
+            book={book}
+            collections={collections}
+            onOpen={onOpen}
+            onEdit={onEdit}
+            onDelete={onDelete}
+            onToggleCollection={onToggleCollection}
+            variant="card"
+          />
         </div>
       </div>
 
@@ -237,7 +210,6 @@ export const BookCard: React.FC<BookCardProps> = ({
           </p>
         </div>
 
-        {/* Micro progress bar */}
         <div className="mt-2.5">
           <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
             <div

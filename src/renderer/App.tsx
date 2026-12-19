@@ -7,8 +7,8 @@ import { Toaster, toast } from './components/ui/toast';
 import { UploadCloud } from 'lucide-react';
 
 export const App: React.FC = () => {
-  const { isReading, openBook, settings, loadSettings } = useReaderStore();
-  const { importFile, books } = useLibraryStore();
+  const { isReading, openBook, settings, loadSettings, flushActiveSession } = useReaderStore();
+  const { importFile, importFiles, scanFolder } = useLibraryStore();
   const [isDragging, setIsDragging] = useState(false);
 
   useEffect(() => {
@@ -34,7 +34,16 @@ export const App: React.FC = () => {
     }
   }, [settings.theme, settings.autoTheme]);
 
-  // Listen for open-file from OS file association / command line
+  // Flush reading session cleanly if app closes while a book is open
+  useEffect(() => {
+    const handleBeforeUnload = () => {
+      void flushActiveSession();
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [flushActiveSession]);
+
+  // Listen for OS open-file and native menu commands
   useEffect(() => {
     window.api.onOpenFile(async (filePath: string) => {
       try {
@@ -51,14 +60,18 @@ export const App: React.FC = () => {
       }
     });
 
-    // Native menu events
-    window.api.on('menu:open-file', async () => {
+    const handleMenuOpenFile = async () => {
       try {
-        const book = await importFile();
-        if (book) {
+        const imported = await importFiles();
+        if (imported.length === 1) {
           toast({
             title: 'Imported',
-            description: `Imported "${book.title}" successfully.`,
+            description: `Imported "${imported[0].title}" successfully.`,
+          });
+        } else if (imported.length > 1) {
+          toast({
+            title: 'Imported Books',
+            description: `Imported ${imported.length} books to your library.`,
           });
         }
       } catch (err: any) {
@@ -68,7 +81,34 @@ export const App: React.FC = () => {
           variant: 'destructive',
         });
       }
-    });
+    };
+
+    const handleMenuScanFolder = async () => {
+      try {
+        const count = await scanFolder();
+        toast({
+          title: 'Folder Scan Complete',
+          description:
+            count > 0
+              ? `Added ${count} new book(s) to your library.`
+              : 'No new supported books found in the selected folder.',
+        });
+      } catch (err: any) {
+        toast({
+          title: 'Scan failed',
+          description: err?.message || 'Could not scan folder.',
+          variant: 'destructive',
+        });
+      }
+    };
+
+    window.api.on('menu:open-file', handleMenuOpenFile);
+    window.api.on('menu:scan-folder', handleMenuScanFolder);
+
+    return () => {
+      window.api.off('menu:open-file', handleMenuOpenFile);
+      window.api.off('menu:scan-folder', handleMenuScanFolder);
+    };
   }, []);
 
   // Global Drag & Drop handling for book files
@@ -92,7 +132,7 @@ export const App: React.FC = () => {
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
       const files = Array.from(e.dataTransfer.files);
       for (const file of files) {
-        const filePath = (file as any).path;
+        const filePath = window.api.getPathForFile(file);
         if (filePath) {
           try {
             const book = await importFile(filePath);
